@@ -1,0 +1,39 @@
+name: Ci
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test:
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      matrix:
+        platform:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            label: windows-x86_64
+
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            label: macos-x86_64
+
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            label: linux-x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: puniyu/setup-rust@e2873771cc1a9627dd5b14e5cd345fd39abf59c0 # main
+        with:
+          target: ${{ matrix.platform.target }}
+
+      - name: Test
+        shell: bash
+        run: |
+          cargo test --verbose

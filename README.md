@@ -1,0 +1,45 @@
+# trexa
+
+A doubly linked list for Rust with stable handles. Inserting or removing other elements does not invalidate a handle.
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+## Features
+
+- O(1) lookup and removal by `Key`.
+- Amortized O(1) insertion at either end or next to an existing element.
+- 8-byte `Key` and `Option<Key>`, with iteration in either direction.
+- Safe Rust, `no_std` + `alloc`, and no runtime dependencies.
+
+## Installation
+
+The library requires Rust 1.85 or newer. Add this to your `Cargo.toml`:
+
+```toml
+[dependencies]
+trexa = "0.1.0"
+```
+
+## Quick Start
+
+```rust
+use trexa::FastList;
+
+let mut list = FastList::new();
+let a = list.push_back("a");
+list.push_back("c");
+let b = list.insert_after(a, "b").unwrap();
+
+assert_eq!(list.values().copied().collect::<Vec<_>>(), ["a", "b", "c"]);
+assert_eq!(list.remove(a), Some("a"));
+assert!(list.get(a).is_none());
+assert_eq!(list[b], "b");
+```
+
+Use a `Key` only with the list that created it; cross-list use is not checked. Removing an element invalidates its key even if the slot is reused.
+
+Benchmarks: `cargo bench --locked --bench fastlist`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
