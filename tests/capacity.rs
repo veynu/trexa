@@ -67,6 +67,19 @@ fn removal_and_clear_retain_capacity() {
     list.clear();
     assert!(list.is_empty());
     assert_eq!(list.capacity(), capacity);
+    list.extend(8..16);
+    assert!(list.values().copied().eq(8..16));
+    assert!(keys.into_iter().all(|key| !list.contains_key(key)));
+}
+
+#[test]
+fn small_exact_collections_have_exact_capacity() {
+    for n in 0..=5 {
+        let small: FastList<_> = std::iter::repeat_n(0u64, n).collect();
+        let large: FastList<_> = std::iter::repeat_n([0u8; 64], n).collect();
+        assert_eq!(small.capacity(), n);
+        assert_eq!(large.capacity(), n);
+    }
 }
 
 #[cfg(target_pointer_width = "64")]

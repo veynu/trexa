@@ -3,9 +3,8 @@
 //! `FastList` stores every element in a slot of one contiguous vector and links
 //! the slots together. Keys address slots by index and generation, so removing
 //! an element or reordering the list never invalidates other keys. Removed
-//! slots are recycled through an intrusive free list, which makes insertion and
-//! removal O(1) once the backing vector has enough capacity and a slot is
-//! reusable.
+//! slots are recycled through an intrusive free list. Insertion takes amortized
+//! O(1) time and removal takes O(1) time.
 //!
 //! # Complexity
 //!
@@ -20,7 +19,7 @@
 //! | indexing by key (`list[key]`) | O(1) |
 //! | iterator steps | O(1) per step, O(n) total |
 //! | [`clear`](FastList::clear), [`retain`](FastList::retain) | O(n) |
-//! | [`reserve`](FastList::reserve) | O(min(additional, vacant)) plus vector reservation |
+//! | [`reserve`](FastList::reserve) | O(1) plus vector reservation |
 //! | dropping the list or an owning iterator | O(historical initialized slots) worst case |
 //!
 //! Consuming iteration itself takes O(n) steps. The remaining values live in
@@ -32,7 +31,7 @@
 //!
 //! # Keys and generations
 //!
-//! Each key stores a zero-based slot index and the slot's generation. A fresh
+//! Each key pairs a zero-based slot index with the slot's generation. A fresh
 //! slot starts at generation `1`; removing an element advances it, so a stale
 //! key never observes a newer element that reuses the slot. A slot is retired
 //! (never reused again) only when an element whose generation is already
@@ -46,9 +45,9 @@
 //! # Feature and panic notes
 //!
 //! The crate is unconditionally `#![no_std]` and only requires `alloc`. It
-//! forbids unsafe code. Constructors and [`reserve`](FastList::reserve) panic
-//! on capacity overflow (more than `u32::MAX` slots), and insertion panics when
-//! the slot index space is exhausted. See individual methods for details.
+//! forbids unsafe code. Allocation requests are limited to `u32::MAX` addressable
+//! slots and `isize::MAX` bytes for the backing vector. Insertion panics if
+//! no slot can be reused and adding a slot would exceed either limit.
 //!
 //! # Example
 //!
@@ -75,16 +74,19 @@
 
 extern crate alloc;
 
-mod index;
-use index::Index;
+mod iter;
 mod key;
+mod slot;
+
+pub use iter::{IntoIter, Iter, Keys, Values};
 pub use key::Key;
 
 use alloc::vec::Vec;
 use core::fmt;
-use core::iter::FusedIterator;
 use core::num::NonZeroU32;
 use core::ops::{Index as IndexOp, IndexMut};
+use key::{Index, Link};
+use slot::{Slot, State};
 
 const MAX_SLOTS: usize = if usize::BITS >= 32 {
     u32::MAX as usize
@@ -92,31 +94,15 @@ const MAX_SLOTS: usize = if usize::BITS >= 32 {
     usize::MAX
 };
 
-enum SlotState<T> {
-    Occupied {
-        value: T,
-        prev: Option<Index>,
-        next: Option<Index>,
-    },
-    Vacant {
-        next: Option<Index>,
-    },
-    Retired,
-}
-
-struct Slot<T> {
-    generation: NonZeroU32,
-    state: SlotState<T>,
-}
-
-/// A doubly linked list with stable keys and O(1) insertion and removal.
+/// A doubly linked list with stable keys, amortized O(1) insertion, and O(1) removal.
 ///
 /// See the [crate documentation](crate) for complexity and key semantics.
 pub struct FastList<T> {
     slots: Vec<Slot<T>>,
-    free: Option<Index>,
-    head: Option<Index>,
-    tail: Option<Index>,
+    free: Link,
+    head: Link,
+    tail: Link,
+    retired: u32,
     len: usize,
 }
 
@@ -136,6 +122,7 @@ impl<T> FastList<T> {
             head: None,
             tail: None,
             len: 0,
+            retired: 0,
         }
     }
 
@@ -143,15 +130,14 @@ impl<T> FastList<T> {
     ///
     /// # Panics
     ///
-    /// Panics if `capacity` exceeds `u32::MAX`.
+    /// Panics if `capacity` exceeds `u32::MAX` slots or the backing vector
+    /// would exceed `isize::MAX` bytes.
+    #[track_caller]
     pub fn with_capacity(capacity: usize) -> Self {
         assert!(capacity <= MAX_SLOTS, "FastList capacity overflow");
         Self {
             slots: Vec::with_capacity(capacity),
-            free: None,
-            head: None,
-            tail: None,
-            len: 0,
+            ..Self::new()
         }
     }
 
@@ -181,18 +167,17 @@ impl<T> FastList<T> {
     /// reachable from the free list. Retired slots are never counted, because
     /// they can never store an element again. If those sources are not enough,
     /// the slot vector is grown so that `slots.len() + additional - vacant`
-    /// positions are available, where `vacant` is the number of vacant slots
-    /// consulted.
+    /// positions are available, where `vacant` is the number of vacant slots.
     ///
     /// # Complexity
     ///
-    /// O(1) when the allocated vector already has enough unused capacity;
-    /// otherwise O(min(additional, vacant slots)) to walk the free list, plus
-    /// the cost of the vector reservation.
+    /// O(1) plus the cost of the vector reservation.
     ///
     /// # Panics
     ///
-    /// Panics if the request would require more than `u32::MAX` slots.
+    /// Panics if the request would require more than `u32::MAX` slots or
+    /// more than `isize::MAX` bytes for the backing vector.
+    #[track_caller]
     pub fn reserve(&mut self, additional: usize) {
         if additional == 0 {
             return;
@@ -200,27 +185,8 @@ impl<T> FastList<T> {
 
         let len = self.slots.len();
         let remaining_slots = MAX_SLOTS - len;
-        let appendable = (self.slots.capacity() - len).min(remaining_slots);
-        let needed = additional.saturating_sub(appendable);
-
-        let mut vacant = 0usize;
-        let mut cursor = self.free;
-        while vacant < needed {
-            let Some(index) = cursor else { break };
-            vacant += 1;
-            cursor = match &self.slots[index.as_usize()].state {
-                SlotState::Vacant { next } => *next,
-                SlotState::Occupied { .. } | SlotState::Retired => {
-                    unreachable!("free chain must only contain vacant slots")
-                }
-            };
-        }
-
-        if vacant >= needed {
-            return;
-        }
-
-        let grow = additional - vacant;
+        let vacant = len - self.len() - self.retired as usize;
+        let grow = additional.saturating_sub(vacant);
         assert!(grow <= remaining_slots, "FastList capacity overflow");
         self.slots.reserve(grow);
     }
@@ -232,7 +198,7 @@ impl<T> FastList<T> {
         }
     }
 
-    fn state_for_key(&self, key: Key) -> Option<&SlotState<T>> {
+    fn state_for_key(&self, key: Key) -> Option<&State<T>> {
         let position = usize::try_from(key.index.get()).ok()?;
         let slot = self.slots.get(position)?;
         (slot.generation == key.generation).then_some(&slot.state)
@@ -267,7 +233,7 @@ impl<T> FastList<T> {
     /// O(1).
     pub fn next_key(&self, key: Key) -> Option<Key> {
         match self.state_for_key(key)? {
-            SlotState::Occupied { next, .. } => next.map(|next| self.key_at(next)),
+            State::Occupied { next, .. } => next.map(|next| self.key_at(next)),
             _ => None,
         }
     }
@@ -283,7 +249,7 @@ impl<T> FastList<T> {
     /// O(1).
     pub fn prev_key(&self, key: Key) -> Option<Key> {
         match self.state_for_key(key)? {
-            SlotState::Occupied { prev, .. } => prev.map(|prev| self.key_at(prev)),
+            State::Occupied { prev, .. } => prev.map(|prev| self.key_at(prev)),
             _ => None,
         }
     }
@@ -294,11 +260,7 @@ impl<T> FastList<T> {
     ///
     /// O(1).
     pub fn front(&self) -> Option<&T> {
-        self.head
-            .map(|index| match &self.slots[index.as_usize()].state {
-                SlotState::Occupied { value, .. } => value,
-                _ => unreachable!("list links must point at occupied slots"),
-            })
+        self.head.map(|index| self.slots[index.as_usize()].value())
     }
 
     /// Returns a mutable reference to the first element.
@@ -308,10 +270,7 @@ impl<T> FastList<T> {
     /// O(1).
     pub fn front_mut(&mut self) -> Option<&mut T> {
         self.head
-            .map(|index| match &mut self.slots[index.as_usize()].state {
-                SlotState::Occupied { value, .. } => value,
-                _ => unreachable!("list links must point at occupied slots"),
-            })
+            .map(|index| self.slots[index.as_usize()].value_mut())
     }
 
     /// Returns a reference to the last element.
@@ -320,11 +279,7 @@ impl<T> FastList<T> {
     ///
     /// O(1).
     pub fn back(&self) -> Option<&T> {
-        self.tail
-            .map(|index| match &self.slots[index.as_usize()].state {
-                SlotState::Occupied { value, .. } => value,
-                _ => unreachable!("list links must point at occupied slots"),
-            })
+        self.tail.map(|index| self.slots[index.as_usize()].value())
     }
 
     /// Returns a mutable reference to the last element.
@@ -334,10 +289,7 @@ impl<T> FastList<T> {
     /// O(1).
     pub fn back_mut(&mut self) -> Option<&mut T> {
         self.tail
-            .map(|index| match &mut self.slots[index.as_usize()].state {
-                SlotState::Occupied { value, .. } => value,
-                _ => unreachable!("list links must point at occupied slots"),
-            })
+            .map(|index| self.slots[index.as_usize()].value_mut())
     }
 
     /// Returns a reference to the element identified by `key`, or `None` if
@@ -348,7 +300,7 @@ impl<T> FastList<T> {
     /// O(1).
     pub fn get(&self, key: Key) -> Option<&T> {
         match self.state_for_key(key)? {
-            SlotState::Occupied { value, .. } => Some(value),
+            State::Occupied { value, .. } => Some(value),
             _ => None,
         }
     }
@@ -364,7 +316,7 @@ impl<T> FastList<T> {
         let position = usize::try_from(key.index.get()).ok()?;
         let slot = self.slots.get_mut(position)?;
         match &mut slot.state {
-            SlotState::Occupied { value, .. } if slot.generation == key.generation => Some(value),
+            State::Occupied { value, .. } if slot.generation == key.generation => Some(value),
             _ => None,
         }
     }
@@ -389,7 +341,9 @@ impl<T> FastList<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the list already occupies `u32::MAX` slots.
+    /// Panics if no reusable slot is available and adding a slot would exceed
+    /// `u32::MAX` slots or `isize::MAX` bytes for the backing vector.
+    #[track_caller]
     pub fn push_front(&mut self, value: T) -> Key {
         self.insert_between(None, self.head, value)
     }
@@ -402,7 +356,9 @@ impl<T> FastList<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the list already occupies `u32::MAX` slots.
+    /// Panics if no reusable slot is available and adding a slot would exceed
+    /// `u32::MAX` slots or `isize::MAX` bytes for the backing vector.
+    #[track_caller]
     pub fn push_back(&mut self, value: T) -> Key {
         self.insert_between(self.tail, None, value)
     }
@@ -413,7 +369,9 @@ impl<T> FastList<T> {
     ///
     /// O(1).
     pub fn pop_front(&mut self) -> Option<T> {
-        self.head.map(|index| self.remove_at(index))
+        let (value, _, next) = self.take_at(self.head?);
+        self.relink_neighbors(None, next, None);
+        Some(value)
     }
 
     /// Removes the last element and returns it.
@@ -422,7 +380,9 @@ impl<T> FastList<T> {
     ///
     /// O(1).
     pub fn pop_back(&mut self) -> Option<T> {
-        self.tail.map(|index| self.remove_at(index))
+        let (value, prev, _) = self.take_at(self.tail?);
+        self.relink_neighbors(prev, None, None);
+        Some(value)
     }
 
     /// Inserts `value` immediately before `key`.
@@ -439,10 +399,12 @@ impl<T> FastList<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the list already occupies `u32::MAX` slots.
+    /// Panics if no reusable slot is available and adding a slot would exceed
+    /// `u32::MAX` slots or `isize::MAX` bytes for the backing vector.
+    #[track_caller]
     pub fn insert_before(&mut self, key: Key, value: T) -> Option<Key> {
         let prev = match self.state_for_key(key)? {
-            SlotState::Occupied { prev, .. } => *prev,
+            State::Occupied { prev, .. } => *prev,
             _ => return None,
         };
         Some(self.insert_between(prev, Some(key.index), value))
@@ -462,10 +424,12 @@ impl<T> FastList<T> {
     ///
     /// # Panics
     ///
-    /// Panics if the list already occupies `u32::MAX` slots.
+    /// Panics if no reusable slot is available and adding a slot would exceed
+    /// `u32::MAX` slots or `isize::MAX` bytes for the backing vector.
+    #[track_caller]
     pub fn insert_after(&mut self, key: Key, value: T) -> Option<Key> {
         let next = match self.state_for_key(key)? {
-            SlotState::Occupied { next, .. } => *next,
+            State::Occupied { next, .. } => *next,
             _ => return None,
         };
         Some(self.insert_between(Some(key.index), next, value))
@@ -484,8 +448,10 @@ impl<T> FastList<T> {
     ///
     /// O(1).
     pub fn remove(&mut self, key: Key) -> Option<T> {
-        self.get(key)?;
-        Some(self.remove_at(key.index))
+        match self.state_for_key(key)? {
+            State::Occupied { .. } => Some(self.remove_at(key.index)),
+            _ => None,
+        }
     }
 
     /// Removes all elements, dropping them in list order.
@@ -499,6 +465,14 @@ impl<T> FastList<T> {
     ///
     /// O(n) time and O(1) auxiliary space.
     pub fn clear(&mut self) {
+        if !core::mem::needs_drop::<T>() {
+            while let Some(index) = self.head {
+                let (_, _, next) = self.take_at(index);
+                self.head = next;
+            }
+            self.tail = None;
+            return;
+        }
         while let Some(value) = self.pop_front() {
             drop(value);
         }
@@ -523,159 +497,110 @@ impl<T> FastList<T> {
         let mut cursor = self.head;
         while let Some(index) = cursor {
             let slot = &mut self.slots[index.as_usize()];
-            let generation = slot.generation;
-            let (key, next, value) = match &mut slot.state {
-                SlotState::Occupied { value, next, .. } => {
-                    (Key { index, generation }, *next, value)
-                }
-                _ => unreachable!("list links must point at occupied slots"),
+            let State::Occupied { value, next, .. } = &mut slot.state else {
+                unreachable!("list links must point at occupied slots")
             };
-            cursor = next;
-            if !keep(key, value) {
-                drop(self.remove_at(index));
+            cursor = *next;
+            if !keep(
+                Key {
+                    index,
+                    generation: slot.generation,
+                },
+                value,
+            ) {
+                let (value, prev, next) = self.take_at(index);
+                self.relink_neighbors(prev, next, None);
+                drop(value);
             }
         }
-    }
-
-    /// Iterates over key/value pairs from front to back.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// let mut list = trexa::FastList::new();
-    /// let a = list.push_back(1);
-    /// let b = list.push_back(2);
-    /// let pairs: Vec<_> = list.iter().map(|(k, v)| (k == a, *v)).collect();
-    /// assert_eq!(pairs, [(true, 1), (false, 2)]);
-    /// assert_eq!(list.front_key(), Some(a));
-    /// assert_eq!(list.back_key(), Some(b));
-    /// ```
-    pub fn iter(&self) -> Iter<'_, T> {
-        Iter {
-            list: self,
-            front: self.head,
-            back: self.tail,
-            remaining: self.len,
-        }
-    }
-
-    /// Iterates over keys in list order.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// let mut list = trexa::FastList::new();
-    /// let a = list.push_back("a");
-    /// let b = list.push_back("b");
-    /// let keys: Vec<_> = list.keys().collect();
-    /// assert_eq!(keys, [a, b]);
-    /// ```
-    pub fn keys(&self) -> Keys<'_, T> {
-        Keys { iter: self.iter() }
-    }
-
-    /// Iterates over values in list order.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// let mut list = trexa::FastList::new();
-    /// list.push_back(1);
-    /// list.push_back(2);
-    /// let values: Vec<_> = list.values().collect();
-    /// assert_eq!(values, [&1, &2]);
-    /// ```
-    pub fn values(&self) -> Values<'_, T> {
-        Values { iter: self.iter() }
     }
 
     /// `prev` and `next` must be adjacent (or both `None` for an empty list).
-    fn insert_between(&mut self, prev: Option<Index>, next: Option<Index>, value: T) -> Key {
-        let index = match self.free {
-            Some(index) => {
-                let state = core::mem::replace(
-                    &mut self.slots[index.as_usize()].state,
-                    SlotState::Occupied { value, prev, next },
-                );
-                self.free = match state {
-                    SlotState::Vacant { next } => next,
-                    SlotState::Occupied { .. } | SlotState::Retired => {
-                        unreachable!("free chain must only contain vacant slots")
-                    }
-                };
-                index
-            }
-            None => {
-                assert!(
-                    self.slots.len() < MAX_SLOTS,
-                    "FastList slot index exhausted (more than u32::MAX slots)"
-                );
-                let position = u32::try_from(self.slots.len()).expect("slot position fits in u32");
-                let index = Index::new(position).expect("slot position is representable");
-                self.slots.push(Slot {
-                    generation: NonZeroU32::MIN,
-                    state: SlotState::Occupied { value, prev, next },
-                });
-                index
-            }
+    #[inline(always)]
+    #[track_caller]
+    fn insert_between(&mut self, prev: Link, next: Link, value: T) -> Key {
+        let (index, generation) = if let Some(index) = self.free {
+            (index, self.reuse_slot(index, prev, next, value))
+        } else {
+            assert!(
+                self.slots.len() < MAX_SLOTS,
+                "FastList slot index exhausted (more than u32::MAX slots)"
+            );
+            let index = Index::new(self.slots.len() as u32)
+                .expect("slot index below MAX_SLOTS must fit in Index");
+            let generation = NonZeroU32::MIN;
+            self.slots.push(Slot {
+                generation,
+                state: State::Occupied { value, prev, next },
+            });
+            (index, generation)
         };
-
         self.relink_neighbors(prev, next, Some(index));
         self.len += 1;
 
-        self.key_at(index)
+        Key { index, generation }
     }
 
-    fn relink_neighbors(
-        &mut self,
-        prev: Option<Index>,
-        next: Option<Index>,
-        replacement: Option<Index>,
-    ) {
-        match prev {
-            Some(prev) => match &mut self.slots[prev.as_usize()].state {
-                SlotState::Occupied {
-                    next: prev_next, ..
-                } => {
-                    *prev_next = replacement.or(next);
-                }
-                _ => unreachable!("list links must point at occupied slots"),
-            },
-            None => self.head = replacement.or(next),
+    #[inline(always)]
+    fn reuse_slot(&mut self, index: Index, prev: Link, next: Link, value: T) -> NonZeroU32 {
+        let slot = &mut self.slots[index.as_usize()];
+        let State::Vacant { next: free_next } = slot.state else {
+            unreachable!("free chain must only contain vacant slots");
+        };
+        self.free = free_next;
+        slot.state = State::Occupied { value, prev, next };
+        slot.generation
+    }
+
+    #[inline(always)]
+    fn relink_neighbors(&mut self, prev: Link, next: Link, replacement: Link) {
+        if let Some(prev) = prev {
+            let State::Occupied { next: link, .. } = &mut self.slots[prev.as_usize()].state else {
+                unreachable!("list links must point at occupied slots");
+            };
+            *link = replacement.or(next);
+        } else {
+            self.head = replacement.or(next);
         }
-        match next {
-            Some(next) => match &mut self.slots[next.as_usize()].state {
-                SlotState::Occupied {
-                    prev: next_prev, ..
-                } => {
-                    *next_prev = replacement.or(prev);
-                }
-                _ => unreachable!("list links must point at occupied slots"),
-            },
-            None => self.tail = replacement.or(prev),
+        if let Some(next) = next {
+            let State::Occupied { prev: link, .. } = &mut self.slots[next.as_usize()].state else {
+                unreachable!("list links must point at occupied slots");
+            };
+            *link = replacement.or(prev);
+        } else {
+            self.tail = replacement.or(prev);
         }
     }
 
     fn remove_at(&mut self, index: Index) -> T {
+        let (value, prev, next) = self.take_at(index);
+        self.relink_neighbors(prev, next, None);
+        value
+    }
+
+    #[inline]
+    fn take_at(&mut self, index: Index) -> (T, Link, Link) {
         let state = {
             let slot = &mut self.slots[index.as_usize()];
             let final_state = match slot.generation.checked_add(1) {
                 Some(generation) => {
                     slot.generation = generation;
-                    SlotState::Vacant {
+                    State::Vacant {
                         next: self.free.replace(index),
                     }
                 }
-                None => SlotState::Retired,
+                None => {
+                    self.retired += 1;
+                    State::Retired
+                }
             };
             core::mem::replace(&mut slot.state, final_state)
         };
-        let SlotState::Occupied { value, prev, next } = state else {
-            unreachable!("remove_at requires an occupied slot");
+        let State::Occupied { value, prev, next } = state else {
+            unreachable!("take_at requires an occupied slot");
         };
-        self.relink_neighbors(prev, next, None);
         self.len -= 1;
-        value
+        (value, prev, next)
     }
 }
 
@@ -723,6 +648,12 @@ impl<T> IndexMut<Key> for FastList<T> {
 
 impl<T> Extend<T> for FastList<T> {
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        let iter = iter.into_iter();
+        let lower = iter.size_hint().0;
+        let limit = MAX_SLOTS.min(isize::MAX as usize / size_of::<Slot<T>>());
+        if lower <= limit - self.len() - self.retired as usize {
+            self.reserve(lower);
+        }
         for value in iter {
             self.push_back(value);
         }
@@ -733,37 +664,10 @@ impl<T> FromIterator<T> for FastList<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let iter = iter.into_iter();
         let mut list = Self::with_capacity(iter.size_hint().0);
-        list.extend(iter);
+        for value in iter {
+            list.push_back(value);
+        }
         list
-    }
-}
-
-impl<T> IntoIterator for FastList<T> {
-    type Item = T;
-    type IntoIter = IntoIter<T>;
-
-    /// Consumes the list, yielding values from front to back.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// let mut list = trexa::FastList::new();
-    /// list.push_back(1);
-    /// list.push_back(2);
-    /// let values: Vec<_> = list.into_iter().collect();
-    /// assert_eq!(values, [1, 2]);
-    /// ```
-    fn into_iter(self) -> IntoIter<T> {
-        IntoIter { list: self }
-    }
-}
-
-impl<'a, T> IntoIterator for &'a FastList<T> {
-    type Item = (Key, &'a T);
-    type IntoIter = Iter<'a, T>;
-
-    fn into_iter(self) -> Iter<'a, T> {
-        self.iter()
     }
 }
 
@@ -774,172 +678,5 @@ impl<T: fmt::Debug> fmt::Debug for FastList<T> {
     }
 }
 
-/// Immutable iterator over a [`FastList`], yielding borrowed key/value pairs.
-///
-/// Created by [`FastList::iter`].
-pub struct Iter<'a, T> {
-    list: &'a FastList<T>,
-    front: Option<Index>,
-    back: Option<Index>,
-    remaining: usize,
-}
-
-impl<'a, T> Iterator for Iter<'a, T> {
-    type Item = (Key, &'a T);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
-            return None;
-        }
-        let index = self.front?;
-        let slot = &self.list.slots[index.as_usize()];
-        let (value, next) = match &slot.state {
-            SlotState::Occupied { value, next, .. } => (value, *next),
-            _ => unreachable!("list links must point at occupied slots"),
-        };
-        self.front = next;
-        self.remaining -= 1;
-        Some((
-            Key {
-                index,
-                generation: slot.generation,
-            },
-            value,
-        ))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
-    }
-}
-
-impl<T> DoubleEndedIterator for Iter<'_, T> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
-            return None;
-        }
-        let index = self.back?;
-        let slot = &self.list.slots[index.as_usize()];
-        let (value, prev) = match &slot.state {
-            SlotState::Occupied { value, prev, .. } => (value, *prev),
-            _ => unreachable!("list links must point at occupied slots"),
-        };
-        self.back = prev;
-        self.remaining -= 1;
-        Some((
-            Key {
-                index,
-                generation: slot.generation,
-            },
-            value,
-        ))
-    }
-}
-
-impl<T> ExactSizeIterator for Iter<'_, T> {
-    fn len(&self) -> usize {
-        self.remaining
-    }
-}
-
-impl<T> FusedIterator for Iter<'_, T> {}
-
-/// Iterator over the keys of a [`FastList`] in list order.
-///
-/// Created by [`FastList::keys`].
-pub struct Keys<'a, T> {
-    iter: Iter<'a, T>,
-}
-
-impl<T> Iterator for Keys<'_, T> {
-    type Item = Key;
-
-    fn next(&mut self) -> Option<Key> {
-        self.iter.next().map(|(key, _)| key)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.iter.size_hint()
-    }
-}
-
-impl<T> DoubleEndedIterator for Keys<'_, T> {
-    fn next_back(&mut self) -> Option<Key> {
-        self.iter.next_back().map(|(key, _)| key)
-    }
-}
-
-impl<T> ExactSizeIterator for Keys<'_, T> {
-    fn len(&self) -> usize {
-        self.iter.len()
-    }
-}
-
-impl<T> FusedIterator for Keys<'_, T> {}
-
-/// Iterator over the values of a [`FastList`] in list order.
-///
-/// Created by [`FastList::values`].
-pub struct Values<'a, T> {
-    iter: Iter<'a, T>,
-}
-
-impl<'a, T> Iterator for Values<'a, T> {
-    type Item = &'a T;
-
-    fn next(&mut self) -> Option<&'a T> {
-        self.iter.next().map(|(_, value)| value)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.iter.size_hint()
-    }
-}
-
-impl<'a, T> DoubleEndedIterator for Values<'a, T> {
-    fn next_back(&mut self) -> Option<&'a T> {
-        self.iter.next_back().map(|(_, value)| value)
-    }
-}
-
-impl<T> ExactSizeIterator for Values<'_, T> {
-    fn len(&self) -> usize {
-        self.iter.len()
-    }
-}
-
-impl<T> FusedIterator for Values<'_, T> {}
-
-/// Owning iterator over a [`FastList`], yielding values from front to back.
-///
-/// Created by [`FastList::into_iter`]. It pops from the front of the list, so
-/// dropping the iterator drops the remaining elements.
-pub struct IntoIter<T> {
-    list: FastList<T>,
-}
-
-impl<T> Iterator for IntoIter<T> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<T> {
-        self.list.pop_front()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.list.len, Some(self.list.len))
-    }
-}
-
-impl<T> DoubleEndedIterator for IntoIter<T> {
-    fn next_back(&mut self) -> Option<T> {
-        self.list.pop_back()
-    }
-}
-
-impl<T> ExactSizeIterator for IntoIter<T> {
-    fn len(&self) -> usize {
-        self.list.len
-    }
-}
-
-impl<T> FusedIterator for IntoIter<T> {}
+#[cfg(test)]
+mod tests;

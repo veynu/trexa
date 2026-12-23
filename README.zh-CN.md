@@ -13,11 +13,10 @@
 
 ## 安装
 
-库最低支持 Rust 1.85。在 `Cargo.toml` 中添加：
+库最低支持 Rust 1.90。
 
-```toml
-[dependencies]
-trexa = "0.1.0"
+```sh
+cargo add trexa
 ```
 
 ## 快速开始
@@ -42,4 +41,4 @@ assert_eq!(list[b], "b");
 
 ## 许可证
 
-MIT，详见 [LICENSE](LICENSE)。
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc)，详见 [LICENSE](LICENSE)。

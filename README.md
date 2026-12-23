@@ -13,11 +13,10 @@ A doubly linked list for Rust with stable handles. Inserting or removing other e
 
 ## Installation
 
-The library requires Rust 1.85 or newer. Add this to your `Cargo.toml`:
+The library requires Rust 1.90 or newer.
 
-```toml
-[dependencies]
-trexa = "0.1.0"
+```sh
+cargo add trexa
 ```
 
 ## Quick Start
@@ -42,4 +41,4 @@ Benchmarks: `cargo bench --locked --bench fastlist`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc) — see [LICENSE](LICENSE).

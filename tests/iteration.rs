@@ -7,7 +7,7 @@ where
     let mut remaining = iter.len();
     assert_eq!(iter.size_hint(), (remaining, Some(remaining)), "{view}");
     while remaining > 0 {
-        if remaining % 2 == 0 {
+        if remaining.is_multiple_of(2) {
             iter.next();
         } else {
             iter.next_back();
@@ -75,6 +75,33 @@ fn double_ended_iteration_covers_ends_and_interleaves() {
 
     let reversed: Vec<_> = list.values().rev().copied().collect();
     assert_eq!(reversed, [4, 3, 2, 1, 0]);
+}
+
+#[test]
+fn count_and_last_follow_the_remaining_range() {
+    fn check<I: DoubleEndedIterator>(make: impl Fn() -> I, last: I::Item)
+    where
+        I::Item: std::fmt::Debug + PartialEq,
+    {
+        let remaining = |pairs| {
+            let mut iter = make();
+            for _ in 0..pairs {
+                iter.next();
+                iter.next_back();
+            }
+            iter
+        };
+        assert_eq!(remaining(1).count(), 2);
+        assert_eq!(remaining(1).last(), Some(last));
+        assert_eq!(remaining(2).count(), 0);
+        assert_eq!(remaining(2).last(), None);
+    }
+
+    let list: FastList<_> = (0..4).collect();
+    let key = list.keys().nth(2).unwrap();
+    check(|| list.iter(), (key, &2));
+    check(|| list.keys(), key);
+    check(|| list.values(), &2);
 }
 
 #[test]

@@ -138,6 +138,22 @@ fn stale_relative_insertion_drops_rejected_argument_once() {
     assert_eq!(log.count(3), 1);
 }
 
+fn check_recovery(list: &mut FastList<Tracked>, log: &Log, stale: &[Key], live: &[usize]) {
+    let pushed = list.push_front(Tracked::new(6, log));
+    assert_eq!(list.remove(pushed).unwrap().id, 6);
+    let reused = list.push_back(Tracked::new(7, log));
+    assert_eq!(list.back_key(), Some(reused));
+    assert!(!list.contains_key(pushed));
+    assert!(stale.iter().all(|&key| !list.contains_key(key)));
+    assert!(
+        list.values()
+            .map(|value| value.id)
+            .eq(live.iter().copied().chain([7]))
+    );
+    list.clear();
+    assert!(list.is_empty());
+}
+
 #[test]
 fn panicking_clear_destructor_keeps_unvisited_suffix_usable() {
     let log = Log::new();
@@ -154,9 +170,8 @@ fn panicking_clear_destructor_keeps_unvisited_suffix_usable() {
     assert!(list.get(keys[2]).is_none());
     assert_eq!(list.get(keys[3]).map(|value| value.id), Some(4));
 
-    list.clear();
-    assert!(list.is_empty());
-    assert_dropped_once(&log, &[1, 2, 3, 4, 5]);
+    check_recovery(&mut list, &log, &keys[..3], &[4, 5]);
+    assert_dropped_once(&log, &[1, 2, 3, 4, 5, 6, 7]);
 }
 
 #[test]
@@ -179,8 +194,50 @@ fn panicking_retain_destructor_keeps_unvisited_suffix_usable() {
     assert_eq!(list.next_key(keys[1]), Some(keys[3]));
     assert_eq!(list.prev_key(keys[4]), Some(keys[3]));
 
-    list.clear();
-    assert_dropped_once(&log, &[1, 2, 3, 4, 5]);
+    check_recovery(&mut list, &log, &[keys[0], keys[2]], &[2, 4, 5]);
+    assert_dropped_once(&log, &[1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn panicking_extend_keeps_the_prefix_across_reused_and_new_slots() {
+    let log = Log::new();
+    let mut list: FastList<_> = (0..3).map(|id| Tracked::new(id, &log)).collect();
+    let first = list.front_key().unwrap();
+    let removed = list.next_key(first).unwrap();
+    let second = list.back_key().unwrap();
+    assert_eq!(list.remove(removed).unwrap().id, 1);
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        list.extend(
+            (3..6)
+                .map(|id| Tracked::new(id, &log))
+                .inspect(|value| assert_ne!(value.id, 5)),
+        );
+    }));
+    assert!(result.is_err());
+    assert_eq!(list.len(), 4);
+    assert!(list.values().map(|value| value.id).eq([0, 2, 3, 4]));
+    assert!(list.values().rev().map(|value| value.id).eq([4, 3, 2, 0]));
+    assert_eq!(list.front_key(), Some(first));
+    assert_eq!(list.next_key(first), Some(second));
+    assert_eq!(list.get(second).unwrap().id, 2);
+    assert!(!list.contains_key(removed));
+    assert_eq!(log.drops(), [1, 5]);
+    check_recovery(&mut list, &log, &[removed], &[0, 2, 3, 4]);
+    assert_dropped_once(&log, &[0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn extend_reaches_the_mapper_before_reserving_an_impossible_hint() {
+    let mut list = FastList::<usize>::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        list.extend((0..usize::MAX).map(|_| panic!("first item")));
+    }));
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<&str>(),
+        Some(&"first item")
+    );
+    assert!(list.is_empty());
 }
 
 #[test]
@@ -211,6 +268,6 @@ fn panicking_retain_callback_leaves_unvisited_elements_live() {
         [1, 3, 4, 5]
     );
 
-    list.clear();
-    assert_eq!(log.drops(), [2, 1, 3, 4, 5]);
+    check_recovery(&mut list, &log, &[keys[1]], &[1, 3, 4, 5]);
+    assert_eq!(log.drops(), [2, 6, 1, 3, 4, 5, 7]);
 }
