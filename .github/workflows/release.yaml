@@ -2,45 +2,43 @@ name: Release
 
 on:
   push:
+    branches: ['**']
   pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - closed
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
 
 jobs:
   covector:
+    permissions:
+      contents: read
+      pull-requests: write
     if: >-
-      github.event_name == 'pull_request'
-      && github.event.action != 'closed'
-      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      github.event.action != 'closed'
+      && github.base_ref == github.event.repository.default_branch
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Get Token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
-        id: app-token
-        with:
-          client-id: ${{ secrets.APP_CLIENT_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       - name: Covector status
         uses: jbolda/covector/packages/action@af8d85bc327db1bb4720bfdaa7cd2c4d3f1b244d
         with:
           command: 'status'
-          token: ${{ steps.app-token.outputs.token }}
+          token: ${{ github.token }}
           comment: true
 
   pull-request:
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: release-pull-request
+      cancel-in-progress: false
     if: >-
       github.event_name == 'push'
-      && github.event.deleted != true
       && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     steps:
@@ -49,12 +47,12 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
-          persist-credentials: false
 
       - name: Covector version
         id: covector
         uses: jbolda/covector/packages/action@af8d85bc327db1bb4720bfdaa7cd2c4d3f1b244d
         with:
+          token: ${{ github.token }}
           command: version
           recognizeContributors: true
 
@@ -64,9 +62,11 @@ jobs:
         with:
           client-id: ${{ secrets.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - name: Create Pull Request
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03
         with:
           token: ${{ steps.app-token.outputs.token }}
           base: ${{ github.event.repository.default_branch }}
@@ -78,12 +78,14 @@ jobs:
           sign-commits: true
 
   publish:
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     if: >-
-      github.event_name == 'pull_request'
-      && github.event.pull_request.merged == true
-      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      github.event.pull_request.merged
+      && github.base_ref == github.event.repository.default_branch
+      && github.head_ref == 'release'
       && github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.head.ref == 'release'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -98,6 +100,7 @@ jobs:
         with:
           client-id: ${{ secrets.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Covector publish
         uses: jbolda/covector/packages/action@af8d85bc327db1bb4720bfdaa7cd2c4d3f1b244d
