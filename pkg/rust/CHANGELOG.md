@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0]
+
+### New Features
+
+- [`f4b4383`](https://github.com/veynu/trexa/commit/f4b438361065c5a8f1dc2df2f16a725f34bee3de) Add `FastList::delete` to remove an element by key without returning its value.
+
+### Breaking Changes
+
+- [`e6dcbfd`](https://github.com/veynu/trexa/commit/e6dcbfd0da2888ed3dc479a8ff503f4939af8781) The Rust crate moved to `pkg/rust`, and the repository root is now a virtual Cargo workspace. Update local path dependencies to point to `pkg/rust`. Users of crates.io need no changes.
+
 ## [0.3.0]
 
 ### Breaking Changes
