@@ -7,7 +7,7 @@ description = "A no_std doubly linked list with stable generational handles."
 license-file = "../../LICENSE"
 repository = "https://github.com/veynu/trexa"
 documentation = "https://docs.rs/trexa"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["linked-list", "stable-handles", "generational", "no-std"]
 categories = ["data-structures", "no-std"]
 

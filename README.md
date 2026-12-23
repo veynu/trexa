@@ -1,43 +1,15 @@
 # trexa
 
-A doubly linked list for Rust with stable handles. Inserting or removing other elements does not invalidate a handle.
+A doubly linked list for Rust and Go with stable handles. Inserting or removing other elements does not invalidate a handle.
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-## Features
+Lookup and removal by `Key` take O(1) time. Insertion at either end or next to an existing element takes amortized O(1) time.
 
-- O(1) lookup and removal by `Key`.
-- Amortized O(1) insertion at either end or next to an existing element.
-- 8-byte `Key` and `Option<Key>`, with iteration in either direction.
-- Safe Rust, `no_std` + `alloc`, and no runtime dependencies.
+## Guides
 
-## Installation
-
-The library requires Rust 1.90 or newer.
-
-```sh
-cargo add trexa
-```
-
-## Quick Start
-
-```rust
-use trexa::FastList;
-
-let mut list = FastList::new();
-let a = list.push_back("a");
-list.push_back("c");
-let b = list.insert_after(a, "b").unwrap();
-
-assert_eq!(list.values().copied().collect::<Vec<_>>(), ["a", "b", "c"]);
-assert_eq!(list.remove(a), Some("a"));
-assert!(list.get(a).is_none());
-assert_eq!(list[b], "b");
-```
-
-Use a `Key` only with the list that created it; cross-list use is not checked. Removing an element invalidates its key even if the slot is reused.
-
-Benchmarks: `cargo bench --locked --bench fastlist`.
+- [Rust](pkg/rust/README.md) — Rust 1.90+, `no_std` + `alloc`
+- [Go](pkg/go/README.md) — Go 1.23+
 
 ## License
 

@@ -99,6 +99,17 @@ fn removal_relinks_neighbors_and_preserves_other_keys() {
 
     assert_eq!(list.pop_front(), Some("c"));
     assert!(list.is_empty());
+    assert!(!list.delete(a));
+
+    let first = list.push_back("first");
+    let middle = list.push_back("middle");
+    let last = list.push_back("last");
+    assert!(list.delete(middle));
+    assert_eq!(list.next_key(first), Some(last));
+    assert_eq!(list.prev_key(last), Some(first));
+    let reused = list.push_back("reused");
+    assert!(!list.delete(middle));
+    assert_eq!(list[reused], "reused");
 }
 
 #[test]

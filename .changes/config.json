@@ -13,6 +13,7 @@
   "defaultChangeTag": "changes",
   "pkgManagers": {
     "rust": {
+      "releaseTag": "pkg/rust/v${ pkgFile.version }",
       "version": true,
       "postversion": {
         "command": "cargo update --workspace -q",
@@ -52,13 +53,24 @@
           5000
         ]
       }
+    },
+    "go": {
+      "releaseTag": "pkg/go/v${ pkgFile.version }",
+      "version": true,
+      "getPublishedVersion": "git tag --list pkg/go/v${ pkgFile.version } | cut -c9-",
+      "publish": "go test ./..."
     }
   },
   "packages": {
     "trexa": {
-      "path": ".",
-      "packageFileName": "pkg/rust/Cargo.toml",
+      "path": "pkg/rust",
+      "packageFileName": "Cargo.toml",
       "manager": "rust"
+    },
+    "trexa-go": {
+      "path": "pkg/go",
+      "packageFileName": "VERSION",
+      "manager": "go"
     }
   }
 }

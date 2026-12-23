@@ -155,7 +155,20 @@ fn check_recovery(list: &mut FastList<Tracked>, log: &Log, stale: &[Key], live: 
 }
 
 #[test]
-fn panicking_clear_destructor_keeps_unvisited_suffix_usable() {
+fn panicking_delete_and_clear_destructors_leave_remaining_elements_usable() {
+    let log = Log::new();
+    let armed = Rc::new(Cell::new(true));
+    let (mut list, keys) = armed_list(&log, &armed);
+
+    let outcome = catch_unwind(AssertUnwindSafe(|| list.delete(keys[2])));
+    assert!(outcome.is_err());
+    assert_eq!(log.drops(), [3]);
+    assert!(!list.delete(keys[2]));
+    assert_eq!(list.next_key(keys[1]), Some(keys[3]));
+    assert_eq!(list.prev_key(keys[3]), Some(keys[1]));
+    check_recovery(&mut list, &log, &keys[2..3], &[1, 2, 4, 5]);
+    assert_dropped_once(&log, &[1, 2, 3, 4, 5, 6, 7]);
+
     let log = Log::new();
     let armed = Rc::new(Cell::new(true));
     let (mut list, keys) = armed_list(&log, &armed);

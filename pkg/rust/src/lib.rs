@@ -13,7 +13,7 @@
 //! | [`push_front`](FastList::push_front), [`push_back`](FastList::push_back) | O(1) amortized |
 //! | [`pop_front`](FastList::pop_front), [`pop_back`](FastList::pop_back) | O(1) |
 //! | [`insert_before`](FastList::insert_before), [`insert_after`](FastList::insert_after) | O(1) amortized |
-//! | [`remove`](FastList::remove), [`get`](FastList::get), [`get_mut`](FastList::get_mut) | O(1) |
+//! | [`remove`](FastList::remove), [`delete`](FastList::delete), [`get`](FastList::get), [`get_mut`](FastList::get_mut) | O(1) |
 //! | [`contains_key`](FastList::contains_key), [`next_key`](FastList::next_key), [`prev_key`](FastList::prev_key) | O(1) |
 //! | [`front`](FastList::front), [`back`](FastList::back), [`front_key`](FastList::front_key), [`back_key`](FastList::back_key) | O(1) |
 //! | indexing by key (`list[key]`) | O(1) |
@@ -452,6 +452,28 @@ impl<T> FastList<T> {
             State::Occupied { .. } => Some(self.remove_at(key.index)),
             _ => None,
         }
+    }
+
+    /// Removes and drops the element identified by `key`, returning `true`.
+    ///
+    /// Returns `false` if `key` is stale or absent. Use [`remove`](Self::remove)
+    /// to take ownership of the value. If its destructor panics, the key is
+    /// already invalid and the remaining list is consistent.
+    ///
+    /// Keys from another list are not detected; see the [crate
+    /// documentation](crate#keys-and-generations).
+    ///
+    /// # Complexity
+    ///
+    /// O(1), excluding the cost of dropping the value.
+    pub fn delete(&mut self, key: Key) -> bool {
+        let Some(State::Occupied { .. }) = self.state_for_key(key) else {
+            return false;
+        };
+        let (value, prev, next) = self.take_at(key.index);
+        self.relink_neighbors(prev, next, None);
+        drop(value);
+        true
     }
 
     /// Removes all elements, dropping them in list order.

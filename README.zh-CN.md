@@ -1,43 +1,15 @@
 # trexa
 
-带稳定句柄的 Rust 双向链表。插入或删除其他元素，不会让已有元素的句柄失效。
+带稳定句柄的 Rust 和 Go 双向链表。插入或删除其他元素，不会让已有元素的句柄失效。
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-## 特性
+按 `Key` 查找和删除元素的时间复杂度为 O(1)，在两端或已有元素前后插入的均摊时间复杂度为 O(1)。
 
-- 按 `Key` 查找和删除，时间复杂度为 O(1)。
-- 在两端或已有元素前后插入，均摊 O(1)。
-- `Key` 和 `Option<Key>` 均为 8 字节，支持正向和反向遍历。
-- 使用安全 Rust，支持 `no_std` + `alloc`，无运行时依赖。
+## 使用指南
 
-## 安装
-
-库最低支持 Rust 1.90。
-
-```sh
-cargo add trexa
-```
-
-## 快速开始
-
-```rust
-use trexa::FastList;
-
-let mut list = FastList::new();
-let a = list.push_back("a");
-list.push_back("c");
-let b = list.insert_after(a, "b").unwrap();
-
-assert_eq!(list.values().copied().collect::<Vec<_>>(), ["a", "b", "c"]);
-assert_eq!(list.remove(a), Some("a"));
-assert!(list.get(a).is_none());
-assert_eq!(list[b], "b");
-```
-
-请只在生成 `Key` 的列表中使用它；库不会检测跨列表使用。删除元素后，即使槽位被复用，旧 `Key` 也不会重新生效。
-
-运行基准：`cargo bench --locked --bench fastlist`。
+- [Rust](pkg/rust/README.zh-CN.md) — Rust 1.90+, `no_std` + `alloc`
+- [Go](pkg/go/README.zh-CN.md) — Go 1.23+
 
 ## 许可证
 
