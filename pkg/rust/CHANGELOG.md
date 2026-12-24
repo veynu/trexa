@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0]
+
+### New Features
+
+- [`7a70a01`](https://github.com/veynu/trexa/commit/7a70a01f00e9d69d76c23d12e9fe71f2c9f9720e) Add `FastList::move_to_front`, `move_to_back`, `move_before`, and `move_after` to reorder elements in O(1) time without invalidating any keys. The methods return `false` for invalid keys and `true` when the element is already in place.
+
+### Performance Improvements
+
+- [`7a70a01`](https://github.com/veynu/trexa/commit/7a70a01f00e9d69d76c23d12e9fe71f2c9f9720e) Speed up `FastList::push_front` when reusing slots freed by earlier removals.
+
 ## [0.4.0]
 
 ### New Features
