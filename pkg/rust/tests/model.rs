@@ -144,3 +144,50 @@ fn mixed_edits_match_vec_model_after_every_step() {
     let drained: Vec<_> = list.into_iter().collect();
     assert_eq!(drained, model.iter().map(|&(_, v)| v).collect::<Vec<_>>());
 }
+
+#[test]
+fn moves_preserve_keys_and_match_vec_order() {
+    let mut rng = Rng(0xfeed_face);
+    let mut list = FastList::new();
+    let mut model: Vec<_> = (0..64).map(|v| (list.push_back(v), v)).collect();
+    let capacity = list.capacity();
+    for step in 0..10_000 {
+        let from = rng.index(model.len());
+        let (key, value) = model[from];
+        if step % 7 == 0 {
+            assert_eq!(list.remove(key), Some(value));
+            model.remove(from);
+            model.push((list.push_back(step), step));
+            assert!(!list.contains_key(key));
+        } else {
+            let mark = model[rng.index(model.len())].0;
+            let op = rng.index(4);
+            let entry = model.remove(from);
+            let to = match op {
+                0 => {
+                    assert!(list.move_to_front(key));
+                    0
+                }
+                1 => {
+                    assert!(list.move_to_back(key));
+                    model.len()
+                }
+                _ => {
+                    let after = op == 3;
+                    if after {
+                        assert!(list.move_after(key, mark));
+                    } else {
+                        assert!(list.move_before(key, mark));
+                    }
+                    model
+                        .iter()
+                        .position(|&(k, _)| k == mark)
+                        .map_or(from, |i| i + usize::from(after))
+                }
+            };
+            model.insert(to, entry);
+        }
+        assert_eq!(list.capacity(), capacity);
+        check(&mut list, &model, &[]);
+    }
+}

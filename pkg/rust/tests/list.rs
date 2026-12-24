@@ -176,3 +176,36 @@ fn retain_updates_kept_values_in_visit_order_and_invalidates_removed_keys() {
     assert_eq!(list.prev_key(e), Some(c));
     assert_eq!(list.len(), 3);
 }
+
+#[test]
+fn moves_validate_keys_before_accepting_no_ops() {
+    let mut list = FastList::new();
+    let stale = list.push_back(0);
+    list.clear();
+    assert!(!list.move_to_front(stale));
+    assert!(!list.move_to_back(stale));
+    assert!(!list.move_before(stale, stale));
+    assert!(!list.move_after(stale, stale));
+
+    let a = list.push_back(1);
+    assert!(list.move_to_front(a));
+    assert!(list.move_to_back(a));
+    assert!(list.move_before(a, a));
+    assert!(list.move_after(a, a));
+    assert!(!list.move_to_front(stale));
+    assert!(!list.move_to_back(stale));
+    let b = list.push_back(2);
+    for (key, mark) in [(stale, a), (a, stale), (stale, b), (b, stale)] {
+        assert!(!list.move_before(key, mark));
+        assert!(!list.move_after(key, mark));
+    }
+    assert!(list.move_before(a, b));
+    assert!(list.move_after(b, a));
+    assert!(list.keys().eq([a, b]));
+    assert!(list.move_before(b, a));
+    assert!(list.keys().eq([b, a]));
+    assert!(list.move_after(b, a));
+    assert!(list.keys().rev().eq([b, a]));
+    assert_eq!(list.pop_front(), Some(1));
+    assert_eq!(list.pop_back(), Some(2));
+}

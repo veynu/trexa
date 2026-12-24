@@ -127,7 +127,7 @@ func (l *FastList[T]) Append(values ...T) {
 }
 
 func (l *FastList[T]) remove(i index) {
-	l.unlink(i)
+	l.unlink(&l.slots[i-1])
 	l.recycle(i)
 }
 

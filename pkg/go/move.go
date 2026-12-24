@@ -15,17 +15,17 @@ func (l *FastList[T]) link(i, prev, next index) {
 	}
 }
 
-func (l *FastList[T]) unlink(i index) {
-	s := &l.slots[i-1]
-	if s.prev == 0 {
-		l.head = s.next
+func (l *FastList[T]) unlink(s *slot[T]) {
+	prev, next := s.prev, s.next
+	if prev == 0 {
+		l.head = next
 	} else {
-		l.slots[s.prev-1].next = s.next
+		l.slots[prev-1].next = next
 	}
-	if s.next == 0 {
-		l.tail = s.prev
+	if next == 0 {
+		l.tail = prev
 	} else {
-		l.slots[s.next-1].prev = s.prev
+		l.slots[next-1].prev = prev
 	}
 }
 
@@ -36,7 +36,7 @@ func (l *FastList[T]) MoveToFront(key Key) bool {
 		return false
 	}
 	if i := key.index; i != l.head {
-		l.unlink(i)
+		l.unlink(&l.slots[i-1])
 		l.link(i, 0, l.head)
 	}
 	return true
@@ -49,7 +49,7 @@ func (l *FastList[T]) MoveToBack(key Key) bool {
 		return false
 	}
 	if i := key.index; i != l.tail {
-		l.unlink(i)
+		l.unlink(&l.slots[i-1])
 		l.link(i, l.tail, 0)
 	}
 	return true
@@ -65,7 +65,7 @@ func (l *FastList[T]) MoveBefore(key, mark Key) bool {
 	i, m := key.index, mark.index
 	prev := l.slots[m-1].prev
 	if i != m && i != prev {
-		l.unlink(i)
+		l.unlink(&l.slots[i-1])
 		l.link(i, prev, m)
 	}
 	return true
@@ -81,7 +81,7 @@ func (l *FastList[T]) MoveAfter(key, mark Key) bool {
 	i, m := key.index, mark.index
 	next := l.slots[m-1].next
 	if i != m && i != next {
-		l.unlink(i)
+		l.unlink(&l.slots[i-1])
 		l.link(i, m, next)
 	}
 	return true

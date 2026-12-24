@@ -8,6 +8,7 @@ A doubly linked list for Rust with stable handles. Inserting or removing other e
 
 - O(1) lookup and removal by `Key`.
 - Amortized O(1) insertion at either end or next to an existing element.
+- Move an element to either end or next to another element in O(1) while preserving all keys.
 - 8-byte `Key` and `Option<Key>`, with iteration in either direction.
 - Safe Rust, `no_std` + `alloc`, and no runtime dependencies.
 

@@ -160,6 +160,24 @@ fn iteration(c: &mut Criterion) {
     group.finish();
 }
 
+fn moves(c: &mut Criterion) {
+    let mut group = c.benchmark_group("move_to_back");
+    for size in [8, 64, 4096] {
+        let (mut list, keys) = fast_list(&payloads(size));
+        group.throughput(Throughput::Elements(size as u64));
+        group.bench_function(BenchmarkId::new("fastlist", size), |b| {
+            b.iter(|| {
+                // Moving each head to the back restores the original order.
+                for &key in &keys {
+                    black_box(list.move_to_back(key));
+                }
+                black_box(&list);
+            });
+        });
+    }
+    group.finish();
+}
+
 fn mixed(c: &mut Criterion) {
     let mut group = c.benchmark_group("mixed");
     for size in SIZES {
@@ -203,5 +221,5 @@ fn mixed(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, insert, remove, lookup, iteration, mixed);
+criterion_group!(benches, insert, remove, lookup, iteration, moves, mixed);
 criterion_main!(benches);

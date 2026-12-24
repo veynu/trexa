@@ -13,6 +13,8 @@
 //! | [`push_front`](FastList::push_front), [`push_back`](FastList::push_back) | O(1) amortized |
 //! | [`pop_front`](FastList::pop_front), [`pop_back`](FastList::pop_back) | O(1) |
 //! | [`insert_before`](FastList::insert_before), [`insert_after`](FastList::insert_after) | O(1) amortized |
+//! | [`move_to_front`](FastList::move_to_front), [`move_to_back`](FastList::move_to_back) | O(1) |
+//! | [`move_before`](FastList::move_before), [`move_after`](FastList::move_after) | O(1) |
 //! | [`remove`](FastList::remove), [`delete`](FastList::delete), [`get`](FastList::get), [`get_mut`](FastList::get_mut) | O(1) |
 //! | [`contains_key`](FastList::contains_key), [`next_key`](FastList::next_key), [`prev_key`](FastList::prev_key) | O(1) |
 //! | [`front`](FastList::front), [`back`](FastList::back), [`front_key`](FastList::front_key), [`back_key`](FastList::back_key) | O(1) |
@@ -99,10 +101,10 @@ const MAX_SLOTS: usize = if usize::BITS >= 32 {
 /// See the [crate documentation](crate) for complexity and key semantics.
 pub struct FastList<T> {
     slots: Vec<Slot<T>>,
-    free: Link,
     head: Link,
     tail: Link,
     retired: u32,
+    free: Link,
     len: usize,
 }
 
@@ -370,7 +372,7 @@ impl<T> FastList<T> {
     /// O(1).
     pub fn pop_front(&mut self) -> Option<T> {
         let (value, _, next) = self.take_at(self.head?);
-        self.relink_neighbors(None, next, None);
+        self.relink(None, next, None);
         Some(value)
     }
 
@@ -381,7 +383,7 @@ impl<T> FastList<T> {
     /// O(1).
     pub fn pop_back(&mut self) -> Option<T> {
         let (value, prev, _) = self.take_at(self.tail?);
-        self.relink_neighbors(prev, None, None);
+        self.relink(prev, None, None);
         Some(value)
     }
 
@@ -435,6 +437,70 @@ impl<T> FastList<T> {
         Some(self.insert_between(Some(key.index), next, value))
     }
 
+    /// Moves `key` to the front in O(1) time, preserving all keys.
+    ///
+    /// Returns `false` for an invalid key and `true` even if already first.
+    pub fn move_to_front(&mut self, key: Key) -> bool {
+        self.move_between(key, None, self.head)
+    }
+
+    /// Moves `key` to the back in O(1) time, preserving all keys.
+    ///
+    /// Returns `false` for an invalid key and `true` even if already last.
+    pub fn move_to_back(&mut self, key: Key) -> bool {
+        self.move_between(key, self.tail, None)
+    }
+
+    /// Moves `key` immediately before `mark` in O(1) time, preserving all keys.
+    ///
+    /// Returns `false` without making changes if either key is invalid.
+    /// Equal valid keys and elements already in position are successful no-ops.
+    pub fn move_before(&mut self, key: Key, mark: Key) -> bool {
+        let Some(State::Occupied { prev, .. }) = self.state_for_key(mark) else {
+            return false;
+        };
+        self.move_between(key, *prev, Some(mark.index))
+    }
+
+    /// Moves `key` immediately after `mark` in O(1) time, preserving all keys.
+    ///
+    /// Returns `false` without making changes if either key is invalid.
+    /// Equal valid keys and elements already in position are successful no-ops.
+    pub fn move_after(&mut self, key: Key, mark: Key) -> bool {
+        let Some(State::Occupied { next, .. }) = self.state_for_key(mark) else {
+            return false;
+        };
+        self.move_between(key, Some(mark.index), *next)
+    }
+
+    // The destination links are adjacent before detaching the element.
+    fn move_between(&mut self, key: Key, prev: Link, next: Link) -> bool {
+        let Some(slot) = self.slots.get_mut(key.index.as_usize()) else {
+            return false;
+        };
+        if slot.generation != key.generation {
+            return false;
+        }
+        let State::Occupied {
+            prev: old_prev,
+            next: old_next,
+            ..
+        } = &mut slot.state
+        else {
+            return false;
+        };
+        // Detaching would invalidate the destination only in these no-op cases.
+        let index = Some(key.index);
+        if prev == index || next == index {
+            return true;
+        }
+        let (left, right) = (*old_prev, *old_next);
+        (*old_prev, *old_next) = (prev, next);
+        self.relink(left, right, None);
+        self.relink(prev, next, index);
+        true
+    }
+
     /// Removes and returns the element identified by `key`.
     ///
     /// Returns `None` if `key` is stale or not present in this list. The slot
@@ -471,7 +537,7 @@ impl<T> FastList<T> {
             return false;
         };
         let (value, prev, next) = self.take_at(key.index);
-        self.relink_neighbors(prev, next, None);
+        self.relink(prev, next, None);
         drop(value);
         true
     }
@@ -531,7 +597,7 @@ impl<T> FastList<T> {
                 value,
             ) {
                 let (value, prev, next) = self.take_at(index);
-                self.relink_neighbors(prev, next, None);
+                self.relink(prev, next, None);
                 drop(value);
             }
         }
@@ -541,8 +607,15 @@ impl<T> FastList<T> {
     #[inline(always)]
     #[track_caller]
     fn insert_between(&mut self, prev: Link, next: Link, value: T) -> Key {
+        let state = State::Occupied { value, prev, next };
         let (index, generation) = if let Some(index) = self.free {
-            (index, self.reuse_slot(index, prev, next, value))
+            let slot = &mut self.slots[index.as_usize()];
+            let State::Vacant { next: free_next } = slot.state else {
+                unreachable!("free chain must only contain vacant slots");
+            };
+            self.free = free_next;
+            slot.state = state;
+            (index, slot.generation)
         } else {
             assert!(
                 self.slots.len() < MAX_SLOTS,
@@ -551,31 +624,17 @@ impl<T> FastList<T> {
             let index = Index::new(self.slots.len() as u32)
                 .expect("slot index below MAX_SLOTS must fit in Index");
             let generation = NonZeroU32::MIN;
-            self.slots.push(Slot {
-                generation,
-                state: State::Occupied { value, prev, next },
-            });
+            self.slots.push(Slot { generation, state });
             (index, generation)
         };
-        self.relink_neighbors(prev, next, Some(index));
+        self.relink(prev, next, Some(index));
         self.len += 1;
 
         Key { index, generation }
     }
 
     #[inline(always)]
-    fn reuse_slot(&mut self, index: Index, prev: Link, next: Link, value: T) -> NonZeroU32 {
-        let slot = &mut self.slots[index.as_usize()];
-        let State::Vacant { next: free_next } = slot.state else {
-            unreachable!("free chain must only contain vacant slots");
-        };
-        self.free = free_next;
-        slot.state = State::Occupied { value, prev, next };
-        slot.generation
-    }
-
-    #[inline(always)]
-    fn relink_neighbors(&mut self, prev: Link, next: Link, replacement: Link) {
+    fn relink(&mut self, prev: Link, next: Link, replacement: Link) {
         if let Some(prev) = prev {
             let State::Occupied { next: link, .. } = &mut self.slots[prev.as_usize()].state else {
                 unreachable!("list links must point at occupied slots");
@@ -596,7 +655,7 @@ impl<T> FastList<T> {
 
     fn remove_at(&mut self, index: Index) -> T {
         let (value, prev, next) = self.take_at(index);
-        self.relink_neighbors(prev, next, None);
+        self.relink(prev, next, None);
         value
     }
 
